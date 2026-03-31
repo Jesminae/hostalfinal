@@ -203,4 +203,72 @@ router.put('/meals/taken', async (req, res) => {
     }
 });
 
+// --- CLOSING BALANCE ---
+
+// Get closing balance for the block
+router.get('/closing-balance', async (req, res) => {
+    const { month } = req.query;
+    if (!month) return res.status(400).json({ error: 'Month is required' });
+
+    try {
+        const [rows] = await db.query(
+            'SELECT amount FROM Closing_Balances WHERE month = ? AND hostel_group = ?',
+            [month, req.user.hostel_group]
+        );
+        const amount = rows.length > 0 ? rows[0].amount : 0;
+        
+        const [items] = await db.query(
+            'SELECT product_name, quantity, unit, rate, amount FROM Closing_Stock_Items WHERE month = ? AND hostel_group = ?',
+            [month, req.user.hostel_group]
+        );
+        
+        res.json({ amount, items });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Failed to fetch closing balance' });
+    }
+});
+
+// Set closing balance for the block
+router.post('/closing-balance', async (req, res) => {
+    const { month, amount, items } = req.body;
+    if (!month || amount === undefined) return res.status(400).json({ error: 'Month and amount are required' });
+
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        
+        // Save overall amount
+        await conn.query(
+            `INSERT INTO Closing_Balances (month, hostel_group, amount) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = ?`,
+            [month, req.user.hostel_group, amount, amount]
+        );
+        
+        // Save items if any
+        if (items && Array.isArray(items)) {
+            // Remove old ones
+            await conn.query('DELETE FROM Closing_Stock_Items WHERE month = ? AND hostel_group = ?', [month, req.user.hostel_group]);
+            
+            // Insert new ones
+            for (const item of items) {
+                await conn.query(
+                    `INSERT INTO Closing_Stock_Items (month, hostel_group, product_name, quantity, unit, rate, amount) 
+                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                    [month, req.user.hostel_group, item.product_name, item.quantity, item.unit, item.rate, item.amount]
+                );
+            }
+        }
+        
+        await conn.commit();
+        res.json({ message: 'Closing balance saved successfully' });
+    } catch (err) {
+        await conn.rollback();
+        console.error(err);
+        res.status(500).json({ error: 'Failed to save closing balance' });
+    } finally {
+        conn.release();
+    }
+});
+
 module.exports = router;

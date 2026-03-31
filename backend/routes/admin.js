@@ -245,7 +245,7 @@ const parseHostelGroup = (group) => {
 };
 
 router.post('/generate-mess-bill', async (req, res) => {
-    const { month, hostel_group, opening_balance, guest_charge, closing_stock, establishment_charge, cook_charge } = req.body;
+    const { month, hostel_group, opening_balance, guest_charge, closing_stock, establishment_charge } = req.body;
     
     if (!month || !hostel_group) return res.status(400).json({ error: 'Month and hostel group are required' });
 
@@ -264,7 +264,7 @@ router.post('/generate-mess-bill', async (req, res) => {
         const op_bal = parseFloat(opening_balance) || 0;
         const gues_chg = parseFloat(guest_charge) || 0;
         const cl_stk = parseFloat(closing_stock) || 0;
-        const net_expenditure = op_bal + purchase + gues_chg - cl_stk;
+        const net_expenditure = op_bal + purchase - gues_chg - cl_stk;
 
         // 3. Total Inmates in this block
         const [inmatesRes] = await db.query(`
@@ -308,8 +308,9 @@ router.post('/generate-mess-bill', async (req, res) => {
         `);
         const total_inmates_all = parseInt(allInmates[0].count) || 1;
 
-        // 8. Cook Charge Per Head
-        const cook_chg = parseFloat(cook_charge) || 0;
+        // 8. Cook Charge from DB
+        const [cookRes] = await db.query('SELECT amount FROM Cook_Charges WHERE month = ?', [month]);
+        const cook_chg = cookRes.length > 0 ? parseFloat(cookRes[0].amount) : 0;
         const cook_charge_per_head = cook_chg / total_inmates_all;
         const rounded_cook_charge_per_head = Math.ceil(cook_charge_per_head);
 
@@ -502,6 +503,96 @@ router.post('/temporary-fee', async (req, res) => {
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: 'Failed to update temporary fee' });
+    }
+});
+
+// --- GLOBAL COOK CHARGE SETTING ---
+router.get('/cook-charge', async (req, res) => {
+    const { month } = req.query;
+    if (!month) return res.status(400).json({ error: 'Month is required' });
+
+    try {
+        const [rows] = await db.query('SELECT amount FROM Cook_Charges WHERE month = ?', [month]);
+        res.json({ amount: rows.length > 0 ? rows[0].amount : 0 });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Failed to fetch cook charge' });
+    }
+});
+
+router.post('/cook-charge', async (req, res) => {
+    const { month, amount } = req.body;
+    if (!month || amount === undefined) return res.status(400).json({ error: 'Month and amount are required' });
+
+    try {
+        await db.query(
+            `INSERT INTO Cook_Charges (month, amount) VALUES (?, ?) 
+             ON DUPLICATE KEY UPDATE amount = ?`,
+            [month, amount, amount]
+        );
+        res.json({ message: 'Global cook charge updated successfully' });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Failed to update cook charge' });
+    }
+});
+
+// --- BILL DEFAULTS (Balances) ---
+router.get('/bill-defaults', async (req, res) => {
+    const { month, hostel_group } = req.query;
+    if (!month || !hostel_group) return res.status(400).json({ error: 'Month and hostel group are required' });
+
+    try {
+        // Current month closing balance (submitted by committee)
+        const [closingRes] = await db.query(
+            'SELECT amount FROM Closing_Balances WHERE month = ? AND hostel_group = ?',
+            [month, hostel_group]
+        );
+
+        // Previous month (e.g. if '2026-03', prev is '2026-02')
+        const parts = month.split('-');
+        let year = parseInt(parts[0]);
+        let m = parseInt(parts[1]) - 1;
+        if (m === 0) {
+            m = 12;
+            year--;
+        }
+        const prevMonth = `${year}-${m.toString().padStart(2, '0')}`;
+        
+        // Previous month closing balance is this month's opening balance
+        const [openingRes] = await db.query(
+            'SELECT amount FROM Closing_Balances WHERE month = ? AND hostel_group = ?',
+            [prevMonth, hostel_group]
+        );
+
+        // Calculate Guest Charge (Temporary Inmates)
+        let guest_charge = 0;
+        const [tempFeeRes] = await db.query('SELECT per_day_rate FROM Fees WHERE month = ? AND hostel_group = "TEMPORARY"', [month]);
+        if (tempFeeRes.length > 0) {
+            const tempRate = parseFloat(tempFeeRes[0].per_day_rate) || 0;
+            const parsed = parseHostelGroup(hostel_group);
+            if (parsed && tempRate > 0) {
+                const [pointsRes] = await db.query(`
+                    SELECT COUNT(DISTINCT m.student_id, m.date) as total_points
+                    FROM Meals m
+                    JOIN Students s ON m.student_id = s.id
+                    JOIN Users u ON s.user_id = u.id AND u.hostel_type = ? AND u.role = 'temporary'
+                    WHERE m.date LIKE CONCAT(?, "%") AND s.block IN (?)
+                `, [parsed.type, month, parsed.blocks]);
+                
+                const tempPoints = parseInt(pointsRes[0].total_points) || 0;
+                guest_charge = tempPoints * tempRate;
+            }
+        }
+
+        res.json({
+            opening_balance: openingRes.length > 0 ? openingRes[0].amount : 0,
+            closing_balance: closingRes.length > 0 ? closingRes[0].amount : 0,
+            guest_charge: guest_charge
+        });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Failed to fetch bill defaults' });
     }
 });
 
