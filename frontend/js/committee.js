@@ -254,3 +254,133 @@ window.toggleMealTaken = async function(student_id, date, time, is_taken) {
         loadDetailedReport();
     }
 };
+
+// --- CLOSING BALANCE ---
+
+window.initClosingBalance = function() {
+    const today = new Date();
+    // Default to prior month since they set closing balance at the end/after the month usually
+    const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+    const el = document.getElementById('closingBalanceMonth');
+    if (!el.value) el.value = currentMonth;
+    fetchClosingBalance();
+};
+
+window.fetchClosingBalance = async function() {
+    const month = document.getElementById('closingBalanceMonth').value;
+    const msg = document.getElementById('closingBalanceMsg');
+    const tbody = document.getElementById('closingStockItemsBody');
+    
+    msg.textContent = '';
+    tbody.innerHTML = '';
+    document.getElementById('closingStockGrandTotal').textContent = '0.00';
+    
+    if (!month) return;
+    
+    try {
+        const res = await fetch(`/api/committee/closing-balance?month=${month}`, {
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        
+        if (res.ok) {
+            if (data.items && data.items.length > 0) {
+                data.items.forEach(item => addStockItemRow(item));
+            } else {
+                addStockItemRow(); // start with one empty row
+            }
+            calcStockGrandTotal();
+        } else {
+            msg.style.color = 'var(--error-color)';
+            msg.textContent = data.error || 'Failed to fetch balance';
+            addStockItemRow();
+        }
+    } catch (err) {
+        msg.style.color = 'var(--error-color)';
+        msg.textContent = 'Network error fetching balance';
+        addStockItemRow();
+    }
+};
+
+window.saveClosingBalance = async function(e) {
+    e.preventDefault();
+    const month = document.getElementById('closingBalanceMonth').value;
+    const msg = document.getElementById('closingBalanceMsg');
+    
+    if (!month) return;
+    
+    const items = [];
+    let grandTotal = 0;
+    
+    document.querySelectorAll('.stock-item-row').forEach(tr => {
+        const product_name = tr.querySelector('.item-product').value;
+        const quantity = parseFloat(tr.querySelector('.item-qty').value) || 0;
+        const unit = tr.querySelector('.item-unit').value;
+        const rate = parseFloat(tr.querySelector('.item-rate').value) || 0;
+        const amount = parseFloat(tr.querySelector('.item-total').value) || 0;
+        
+        if (product_name.trim() !== '') {
+            items.push({ product_name, quantity, unit, rate, amount });
+            grandTotal += amount;
+        }
+    });
+
+    try {
+        const res = await fetch('/api/committee/closing-balance', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ month, amount: grandTotal, items })
+        });
+        const data = await res.json();
+        
+        if (res.ok) {
+            msg.style.color = 'var(--success-color)';
+            msg.textContent = 'Closing stock saved successfully';
+        } else {
+            msg.style.color = 'var(--error-color)';
+            msg.textContent = data.error || 'Failed to save balance';
+        }
+    } catch (err) {
+        msg.style.color = 'var(--error-color)';
+        msg.textContent = 'Network error saving balance';
+    }
+};
+
+window.addStockItemRow = function(item = null) {
+    const tbody = document.getElementById('closingStockItemsBody');
+    const tr = document.createElement('tr');
+    tr.className = 'stock-item-row';
+    
+    tr.innerHTML = `
+        <td style="padding: 5px;"><input type="text" class="item-product" required style="width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #ccc; border-radius: 4px;" value="${item ? item.product_name : ''}"></td>
+        <td style="padding: 5px;"><input type="number" class="item-qty" required min="0" step="0.01" style="width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #ccc; border-radius: 4px;" value="${item ? item.quantity : ''}" oninput="calcStockRowTotal(this)"></td>
+        <td style="padding: 5px;">
+            <select class="item-unit" style="width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #ccc; border-radius: 4px;">
+                <option value="kg" ${item && item.unit === 'kg' ? 'selected' : ''}>kg</option>
+                <option value="litres" ${item && item.unit === 'litres' ? 'selected' : ''}>litres</option>
+                <option value="packets" ${item && item.unit === 'packets' ? 'selected' : ''}>packets</option>
+                <option value="pieces" ${item && item.unit === 'pieces' ? 'selected' : ''}>pieces</option>
+            </select>
+        </td>
+        <td style="padding: 5px;"><input type="number" class="item-rate" required min="0" step="0.01" style="width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #ccc; border-radius: 4px;" value="${item ? item.rate : ''}" oninput="calcStockRowTotal(this)"></td>
+        <td style="padding: 5px;"><input type="number" class="item-total" readonly style="width: 100%; box-sizing: border-box; padding: 6px; background: #e2e8f0; border: none; text-align: right; border-radius: 4px;" value="${item ? item.amount : '0.00'}"></td>
+        <td style="padding: 5px; text-align: center;"><button type="button" class="btn btn-danger" onclick="this.closest('tr').remove(); calcStockGrandTotal()" style="padding: 5px 10px;">X</button></td>
+    `;
+    tbody.appendChild(tr);
+};
+
+window.calcStockRowTotal = function(el) {
+    const tr = el.closest('tr');
+    const qty = parseFloat(tr.querySelector('.item-qty').value) || 0;
+    const rate = parseFloat(tr.querySelector('.item-rate').value) || 0;
+    tr.querySelector('.item-total').value = (qty * rate).toFixed(2);
+    calcStockGrandTotal();
+};
+
+window.calcStockGrandTotal = function() {
+    let grandTotal = 0;
+    document.querySelectorAll('.item-total').forEach(input => {
+        grandTotal += parseFloat(input.value) || 0;
+    });
+    document.getElementById('closingStockGrandTotal').textContent = grandTotal.toFixed(2);
+};

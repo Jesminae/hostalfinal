@@ -471,6 +471,10 @@ function initGenerateBill() {
     document.getElementById('genMonth').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
     document.getElementById('printBillArea').classList.add('hidden');
     document.getElementById('billActions').classList.add('hidden');
+    
+    if (typeof fetchBillDefaults === 'function') {
+        fetchBillDefaults();
+    }
 }
 
 async function calculateMessBill() {
@@ -484,8 +488,7 @@ async function calculateMessBill() {
         opening_balance: document.getElementById('genOpening').value,
         closing_stock: document.getElementById('genClosing').value,
         guest_charge: document.getElementById('genGuest').value,
-        establishment_charge: document.getElementById('genEstt').value,
-        cook_charge: document.getElementById('genCook').value
+        establishment_charge: document.getElementById('genEstt').value
     };
 
     try {
@@ -795,4 +798,87 @@ function renderMealStatus(meal) {
     if (!meal) return '-';
     let dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;background:${meal.type === 'veg' ? '#22c55e' : '#ef4444'};"></span>`;
     return meal.is_taken ? `${dot} <span style="color:#22c55e">✓</span>` : `${dot} <span>-</span>`;
+}
+
+// ==============================
+// Global Cook Charge Settings
+// ==============================
+
+function initCookCharge() {
+    const today = new Date();
+    const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+    document.getElementById('cookChargeMonth').value = currentMonth;
+    fetchCookCharge();
+}
+
+async function fetchCookCharge() {
+    const month = document.getElementById('cookChargeMonth').value;
+    const msg = document.getElementById('cookChargeMsg');
+    const amtInput = document.getElementById('cookChargeAmount');
+    msg.textContent = '';
+    
+    if (!month) return;
+    try {
+        const res = await fetch(`/api/admin/cook-charge?month=${month}`, { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (res.ok) {
+            amtInput.value = data.amount || 0;
+        } else {
+            msg.style.color = 'var(--error-color)';
+            msg.textContent = 'Failed to fetch cook charge';
+        }
+    } catch {
+        msg.style.color = 'var(--error-color)';
+        msg.textContent = 'Network error';
+    }
+}
+
+async function saveCookCharge(e) {
+    e.preventDefault();
+    const month = document.getElementById('cookChargeMonth').value;
+    const amount = document.getElementById('cookChargeAmount').value;
+    const msg = document.getElementById('cookChargeMsg');
+    
+    if (!month || amount === '') return;
+    try {
+        const res = await fetch('/api/admin/cook-charge', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ month, amount: parseFloat(amount) })
+        });
+        if (res.ok) {
+            msg.style.color = 'var(--success-color)';
+            msg.textContent = 'Global cook charge saved successfully!';
+        } else {
+            msg.style.color = 'var(--error-color)';
+            msg.textContent = 'Failed to save cook charge';
+        }
+    } catch {
+        msg.style.color = 'var(--error-color)';
+        msg.textContent = 'Network error';
+    }
+}
+
+// ==============================
+// Default Balances Fetcher
+// ==============================
+
+async function fetchBillDefaults() {
+    const month = document.getElementById('genMonth').value;
+    const group = document.getElementById('genGroup').value;
+    if (!month || !group) return;
+
+    try {
+        const res = await fetch(`/api/admin/bill-defaults?month=${month}&hostel_group=${encodeURIComponent(group)}`, {
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        if (res.ok) {
+            document.getElementById('genOpening').value = data.opening_balance || 0;
+            document.getElementById('genClosing').value = data.closing_balance || 0;
+            document.getElementById('genGuest').value = data.guest_charge || 0;
+        }
+    } catch(err) {
+        console.warn('Failed to fetch default balances:', err);
+    }
 }
